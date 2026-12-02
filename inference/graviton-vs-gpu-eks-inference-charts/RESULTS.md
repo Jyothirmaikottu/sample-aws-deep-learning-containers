@@ -4,6 +4,12 @@ Numbers from one run of this sample on 2026-11-16, `inference-charts` 0.2.7 at c
 `21fda29`, inference-perf v0.6.1. Use them as a reference point, not as a guarantee; your
 numbers will vary with image versions, Region, and node placement.
 
+The sample now pins `inference-charts` 0.2.9 (`e0eed4c`), which removes the chart
+workarounds; the changes are deployment-only. The Graviton cells were re-run on 0.2.9 on
+2026-11-17 and landed within run-to-run variation of the numbers below: peak output TPS
+15.1 (Q4_K_M), 20.8 (Q8_0), 16.8 (vLLM BF16); single-user decode 28.2, 25.5, 4.5, and 2.4
+(llama.cpp BF16) t/s. The GPU cells have not been re-run on 0.2.9 yet.
+
 Images: `llama-cpp-arm64:server-cpu-v1.0.6` (llama.cpp build b10964),
 `llama-cpp:server-cuda-v1.0.6`, `vllm-arm64:server-cpu-v1.1.0` (vLLM 0.33.0), and
 `vllm:server-cuda-v2.8.1` (vLLM 0.33.0). llama.cpp ran with `--parallel 8 --ctx-size 8192`.

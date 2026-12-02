@@ -10,16 +10,16 @@ BENCH_TIMEOUT=${BENCH_TIMEOUT:-3600}
 rel=$1 tpl=$2 svc=$3 model=$4
 out=$D/results/$rel; mkdir -p "$out"
 sed -e "s|MODEL|$model|" -e "s|URL|http://$svc.benchmarking:8000|" "$tpl" > "$out/config.yml"
-export BENCH_CONFIG=$out/config.yml
-helm install "$rel" "$CHARTS_DIR/charts/benchmark-charts" -n benchmarking \
-  --set benchmark.image.tag=v0.6.1 --set benchmark.serviceAccount.create=false --set benchmark.affinity.enabled=${AFFINITY:-true} \
-  --set benchmark.target.modelName="$model" \
-  --set benchmark.target.baseUrl="http://$svc.benchmarking:8000" \
-  --set benchmark.affinity.targetLabels.app=null \
+# benchmark.config takes a map, so wrap the rendered config in a values file.
+{ printf 'benchmark:\n  config:\n'; sed 's/^/    /' "$out/config.yml"; } > "$out/values.yml"
+helm install "$rel" "$CHARTS_DIR/charts/benchmark-charts" -n benchmarking -f "$out/values.yml" \
+  --set benchmark.job.backoffLimit=0 \
+  --set benchmark.affinity.enabled="${AFFINITY:-true}" \
   --set "benchmark.affinity.targetLabels.app\.kubernetes\.io/component=$svc" \
+  --set "benchmark.affinity.namespaces={benchmarking}" \
   --set benchmark.resources.requests.cpu=3 --set benchmark.resources.requests.memory=6Gi \
   --set benchmark.resources.limits.cpu=3.9 --set benchmark.resources.limits.memory=12Gi \
-  --post-renderer "$D/bench/postrender.py" > "$out/helm-install.txt" || exit 1
+  > "$out/helm-install.txt" || exit 1
 job=$(kubectl -n benchmarking get job -l app.kubernetes.io/instance="$rel" -o name)
 if [ -z "$job" ]; then
   echo "no Job found for release $rel" >&2

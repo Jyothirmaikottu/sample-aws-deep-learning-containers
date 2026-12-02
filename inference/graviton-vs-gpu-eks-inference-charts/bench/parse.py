@@ -2,10 +2,12 @@
 """Usage: parse.py results/<release>/job.log. Prints a markdown table with one row per inference-perf stage."""
 import re, json, sys
 s = open(sys.argv[1]).read()
+dec = json.JSONDecoder()
 print("| Stage | Load | OK/fail | TTFT p50 (s) | ITL p50 (ms) | Per-user t/s | Output TPS | Req lat p50 (s) |")
 print("|---|---|---|---|---|---|---|---|")
-for m in re.finditer(r'=====BEGIN \S+stage_(\d+)_lifecycle_metrics.json\n(.*?)\n=====END', s, re.S):
-    d = json.loads(m.group(2)); ls = d["load_summary"]; ok = d["successes"]; lat = ok.get("latency") or {}
+# benchmark-charts prints each report as "--- <path> ---" followed by its JSON.
+for m in re.finditer(r'^--- \S+stage_(\d+)_lifecycle_metrics\.json ---\n', s, re.M):
+    d = dec.raw_decode(s, m.end())[0]; ls = d["load_summary"]; ok = d["successes"]; lat = ok.get("latency") or {}
     load = f"conc {ls['concurrency']}" if ls.get("concurrency") else f"rate {ls['requested_rate']} (got {ls['achieved_rate']:.1f})"
     g = lambda k: (lat.get(k) or {}).get("median")
     itl = g("inter_token_latency")

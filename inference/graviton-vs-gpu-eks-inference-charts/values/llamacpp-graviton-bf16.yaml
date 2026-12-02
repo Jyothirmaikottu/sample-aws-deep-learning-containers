@@ -1,8 +1,7 @@
 model: unsloth/Qwen3-8B-GGUF:BF16
-# Known chart issue 1 (see README): quote every numeric modelParameters value.
 modelParameters:
-  ctxSize: "8192"
-  parallel: "8"
+  ctxSize: 8192
+  parallel: 8
   jinja: true
 inference:
   serviceName: llamacpp-grv-bf16
@@ -14,8 +13,8 @@ inference:
       repository: public.ecr.aws/deep-learning-containers/llama-cpp-arm64
       tag: server-cpu-v1.0.6
     deployment:
+      tolerations: [{key: bench, operator: Equal, value: graviton, effect: NoSchedule}]
       resources:
         graviton:
-          requests: {cpu: "15", memory: 48Gi}
-          # Known chart issue 4 (see README): null the default cpu limit so a cpu request of 15 is valid.
-          limits: {cpu: null, memory: 58Gi}
+          requests: {cpu: 15, memory: 48Gi}
+          limits: {memory: 58Gi}

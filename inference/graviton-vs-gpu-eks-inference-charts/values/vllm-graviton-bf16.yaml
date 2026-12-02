@@ -1,7 +1,6 @@
 model: Qwen/Qwen3-8B
-# Known chart issue 1 (see README): quote every numeric modelParameters value.
 modelParameters:
-  maxModelLen: "4096"
+  maxModelLen: 4096
 vllm:
   cpuKvCacheSpace: "20"
 inference:
@@ -18,6 +17,5 @@ inference:
       tolerations: [{key: bench, operator: Equal, value: graviton, effect: NoSchedule}]
       resources:
         graviton:
-          requests: {cpu: "15", memory: 48Gi}
-          # Known chart issue 4 (see README): null the default cpu limit so a cpu request of 15 is valid.
-          limits: {cpu: null, memory: 58Gi}
+          requests: {cpu: 15, memory: 48Gi}
+          limits: {memory: 58Gi}

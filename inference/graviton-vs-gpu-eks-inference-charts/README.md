@@ -57,12 +57,11 @@ tags (for example `server-cpu-v1`) also exist if you want the latest patch.
 
 - An AWS account with permission to create EKS clusters and EC2 instances
   (`m8g.4xlarge`, `g6e.xlarge`, `m7i.xlarge`) in your chosen Region.
-- Local tools: AWS CLI v2, `eksctl`, `kubectl`, **Helm 3** (the benchmark uses an
-  executable `--post-renderer`, which Helm 4 only accepts as a plugin), `git`, `jq`,
-  `envsubst` (from `gettext`), and `python3` with PyYAML (`pip install 'pyyaml>=6,<7'`) for the
-  post-renderer.
+- Local tools: AWS CLI v2, `eksctl`, `kubectl`, Helm, `git`, `jq`, `envsubst` (from
+  `gettext`), and `python3` for `bench/parse.py`.
 - Hugging Face access to `Qwen/Qwen3-8B` and `unsloth/Qwen3-8B-GGUF`. Both are ungated, so
-  no token is needed. Set `HF_TOKEN` only if you swap in a gated model.
+  no token is needed. For a gated model, create the `hf-token` secret (key `token`) in the
+  `benchmarking` namespace.
 
 ## Directory Structure
 
@@ -82,12 +81,9 @@ graviton-vs-gpu-eks-inference-charts/
 │   ├── gpu-concurrent.yaml           # concurrency sweep for GPU cells
 │   ├── gpu-rate.yaml                 # Poisson rate sweep for the vLLM GPU cell
 │   ├── run-bench.sh                  # install benchmark-charts, wait, save logs, uninstall
-│   ├── postrender.py                 # helm post-renderer, see known chart issues 5 and 6
 │   ├── parse.py                      # job log to per-stage markdown table
 │   ├── curl-decode.sh                # isolated single-stream decode tokens/s
 │   └── peakmem.sh                    # server peak RSS, plus GPU memory on GPU nodes
-└── scripts/
-    └── patch-llamacpp-toleration.sh  # see known chart issue 3
 ```
 
 Run all commands from this directory (`inference/graviton-vs-gpu-eks-inference-charts/`).
@@ -133,26 +129,19 @@ kubectl get nodes -l bench=gpu -o jsonpath='{.items[0].status.allocatable.nvidia
 
 ## Step 2: Prepare the Cluster
 
-Clone the charts at the pinned commit (chart `inference-charts` 0.2.7) inside this
+Clone the charts at the pinned commit (`inference-charts` 0.2.9, `benchmark-charts` 0.2.8) inside this
 directory, which is where `bench/run-bench.sh` looks by default (override with `CHARTS_DIR`):
 
 ```bash
 git clone https://github.com/awslabs/ai-on-eks-charts.git
-git -C ai-on-eks-charts checkout 21fda29
+git -C ai-on-eks-charts checkout e0eed4c
 export CHARTS_DIR=$PWD/ai-on-eks-charts
 ```
 
-Create the namespace and the objects the charts expect:
+Create the namespace:
 
 ```bash
 kubectl create namespace benchmarking
-
-# Both deployment templates require this secret even for ungated models (issue 11).
-# Reading the token from stdin keeps it out of your shell history and process list.
-printf %s "${HF_TOKEN:-}" | kubectl -n benchmarking create secret generic hf-token --from-file=token=/dev/stdin
-
-# benchmark-charts runs as this service account; create it once (issue 7).
-kubectl -n benchmarking create serviceaccount inference-perf-sa
 
 # Client pod for health checks and single-stream decode measurements. The bench nodes
 # are tainted, so it lands on the system node.
@@ -194,17 +183,16 @@ until kubectl -n benchmarking exec curlpod -- curl -sf "http://$SVC:8000/health"
 
 ### llama.cpp cells
 
-The llama.cpp template renders no tolerations (issue 3) and no probes (issue 10). Patch
-in the toleration after install, then poll `/health` until the GGUF download finishes:
+The llama.cpp values files set the bench-node toleration. The chart's llama.cpp startup
+and readiness probes check `/health`, so `rollout status` returns once the GGUF download
+finishes and the server is ready:
 
 ```bash
 SVC=llamacpp-grv-q4-k-m MODEL=unsloth/Qwen3-8B-GGUF:Q4_K_M
-VALUES=values/llamacpp-graviton-q4-k-m.yaml NODE=graviton BENCH=bench/cpu-concurrent.yaml
-# GPU cells: NODE=gpu BENCH=bench/gpu-concurrent.yaml, with the matching SVC, MODEL, VALUES
+VALUES=values/llamacpp-graviton-q4-k-m.yaml BENCH=bench/cpu-concurrent.yaml
+# GPU cells: BENCH=bench/gpu-concurrent.yaml, with the matching SVC, MODEL, VALUES
 helm install "$SVC" "$CHARTS_DIR/charts/inference-charts" -n benchmarking -f "$VALUES"
-scripts/patch-llamacpp-toleration.sh "$SVC" "$NODE"
-kubectl -n benchmarking rollout status "deploy/$SVC" --timeout=15m
-until kubectl -n benchmarking exec curlpod -- curl -sf "http://$SVC:8000/health"; do sleep 15; done; echo
+kubectl -n benchmarking rollout status "deploy/$SVC" --timeout=30m
 ```
 
 Uninstall a cell (`helm uninstall "$SVC" -n benchmarking`) before deploying the next one
@@ -213,8 +201,8 @@ on the same node.
 ## Step 4: Run the Benchmark
 
 `bench/run-bench.sh <release> <config> <service> <model>` renders the config template,
-installs `benchmark-charts` with the post-renderer, waits for the Job, saves its log, and
-uninstalls the release:
+installs `benchmark-charts` with it as `benchmark.config`, waits for the Job, saves its log,
+and uninstalls the release:
 
 ```bash
 bench/run-bench.sh "b-$SVC" "$BENCH" "$SVC" "$MODEL"
@@ -228,9 +216,9 @@ succeeded. For the vLLM GPU cell, also run the rate sweep under a distinct relea
 bench/run-bench.sh "b-$SVC-rate" bench/gpu-rate.yaml "$SVC" "$MODEL"
 ```
 
-The benchmark pod uses a required same-zone pod affinity to the server. With all
-nodegroups in `$AWS_AZ` this schedules normally; if your nodes end up in different zones,
-set `AFFINITY=false` (issue 8).
+The benchmark pod has no toleration for the bench taints, so it lands on the `system`
+node. It also sets a preferred same-zone pod affinity to the server; set `AFFINITY=false`
+to turn that off.
 
 ### Config choice
 
@@ -259,9 +247,9 @@ The llama.cpp Graviton BF16 cell is measured without a load sweep:
 
 ## Step 5: Collect Results
 
-Each run writes `results/<release>/` with `config.yml`, `helm-install.txt`, and `job.log`.
-The post-renderer makes the Job print every inference-perf JSON report into its log
-between `=====BEGIN` and `=====END` markers. Summarize one run as a markdown table:
+Each run writes `results/<release>/` with `config.yml`, `values.yml`, `helm-install.txt`,
+and `job.log`. The Job prints every inference-perf JSON report from `/tmp/reports` into its
+log after the run. Summarize one run as a markdown table:
 
 ```bash
 bench/parse.py "results/b-$SVC/job.log"
@@ -298,65 +286,6 @@ Between sessions you can keep the cluster and scale the bench nodegroups to zero
 eksctl scale nodegroup --cluster "$CLUSTER_NAME" --region "$AWS_REGION" --name gpu --nodes 0
 eksctl scale nodegroup --cluster "$CLUSTER_NAME" --region "$AWS_REGION" --name graviton --nodes 0
 ```
-
-## Known Chart Issues and Workarounds
-
-Found with `ai-on-eks-charts` at commit `21fda29` (`inference-charts` 0.2.7). Each item
-names the workaround this sample uses. Some are built into the values files and scripts,
-some are manual steps in the instructions above (issues 3, 7, 10, and 11), and issue 12
-has no workaround here.
-
-1. **Numeric `modelParameters` render as `%!s(float64=...)`.** The helper formats
-   non-string values with `printf "--%s %s"`. Quote every number, for example
-   `ctxSize: "4096"`.
-2. **`llama-cpp` with `accelerator: gpu` appends `--tensor-parallel-size 1`,** which
-   `llama-server` rejects. The GPU llama.cpp values files set the full command in
-   `llamaCpp.command` and end it with ` #`. The template renders the container args as a
-   plain YAML scalar, so the YAML parser treats ` #` and everything after it, including the
-   appended flags, as a comment.
-3. **`llama-cpp-deployment.yaml` renders no `tolerations`, and `benchmark-charts` has no
-   `nodeSelector`.** The bench nodes are tainted, the vLLM values set `tolerations`, and
-   llama.cpp deployments get a toleration from `scripts/patch-llamacpp-toleration.sh`
-   after install (Step 3). The inference-perf Job can then only land on the untainted
-   `system` node.
-4. **Raising `resources.graviton.requests.cpu` alone fails validation.** The defaults are
-   `requests.cpu: 4` and `limits.cpu: 8`, and Helm deep-merges maps, so a request of 15
-   keeps the limit of 8 and the API server rejects the Deployment. The Graviton values
-   files set `limits: {cpu: null, memory: ...}` explicitly.
-5. **`benchmark-charts` config.yml is a fixed template** that only emits rate-based stages
-   (`{rate, duration}`), `data.type: synthetic`, and S3 storage. It cannot express
-   `load.type: concurrent`, fixed input/output distributions, `report:`, or local storage.
-   `bench/postrender.py`, used as a `helm --post-renderer`, replaces config.yml with the
-   hand-written config from `bench/` and rewrites the Job command.
-6. **The only results sink is S3** (`storage.simple_storage_service`). Without a writable
-   bucket and IRSA the reports are unreachable. The post-renderer appends a loop that
-   prints `/tmp/reports/*.json` to the pod log.
-7. **`benchmark.serviceAccount.create: true` cannot adopt an existing `inference-perf-sa`**
-   (for example one created by eksctl for IRSA). Install fails with "invalid ownership
-   metadata". Step 2 creates the service account, and `run-bench.sh` passes
-   `--set benchmark.serviceAccount.create=false`.
-8. **`benchmark.affinity` does not work as shipped.** It defaults to
-   `targetLabels: {app: qwen3-vllm}`, a label inference-charts never sets (its pods carry
-   `app.kubernetes.io/component: <serviceName>`), and because Helm merges maps the default
-   must be nulled rather than replaced. The rule is also a required same-zone pod affinity,
-   so the benchmark pod stays Pending if server and client nodes are in different zones.
-   `run-bench.sh` nulls the default label, targets `app.kubernetes.io/component`, and honors
-   `AFFINITY=false`.
-9. **`benchmark.image.tag` defaults to an old inference-perf (`v0.2.0`).** The configs in
-   `bench/` need a recent release; `run-bench.sh` pins `v0.6.1`.
-10. **`llama-cpp-deployment.yaml` renders no startup, readiness, or liveness probe,** so the
-    Service routes traffic while `llama-server` is still downloading the GGUF. Step 3 polls
-    `/health` before benchmarking. The vLLM template does render a startup probe.
-11. **Both deployment templates reference the `hf-token` secret through a non-optional
-    `secretKeyRef`,** so even an ungated model needs the secret to exist or the pod never
-    starts. Step 2 creates it, empty if `HF_TOKEN` is unset.
-12. **The token env var name differs between templates.** `vllm-deployment.yaml` exposes
-    the secret as `HF_TOKEN`, while `llama-cpp-deployment.yaml` exposes it as
-    `HUGGING_FACE_HUB_TOKEN`. `llama-server` reads `HF_TOKEN` for `-hf` downloads, so a
-    gated GGUF repository may fail to download on the llama.cpp cells. This has not been
-    verified against the llama.cpp DLC image, because both models in this sample are
-    ungated. If you use a gated GGUF repository, check the server log for authentication
-    errors first.
 
 ## References
 
