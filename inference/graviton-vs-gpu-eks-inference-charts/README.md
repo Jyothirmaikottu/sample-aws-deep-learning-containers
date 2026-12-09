@@ -53,6 +53,11 @@ registry login.
 The values files pin full version tags so runs are repeatable. Floating major-version
 tags (for example `server-cpu-v1`) also exist if you want the latest patch.
 
+For arm64 GPU instances such as GB200 (`p6e-gb200`), there is also a
+`vllm-arm64:server-cuda` image. This sample does not cover it: `p6e-gb200` is only
+available through Capacity Blocks, and the image targets Hopper and Blackwell GPUs, not the
+T4G GPU in `g5g`.
+
 ## Prerequisites
 
 - An AWS account with permission to create EKS clusters and EC2 instances
