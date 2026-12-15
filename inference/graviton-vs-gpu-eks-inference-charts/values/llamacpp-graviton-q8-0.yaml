@@ -13,8 +13,9 @@ inference:
       repository: public.ecr.aws/deep-learning-containers/llama-cpp-arm64
       tag: server-cpu-v1.0.6
     deployment:
-      tolerations: [{key: bench, operator: Equal, value: graviton, effect: NoSchedule}]
+      tolerations: [{key: graviton, operator: Exists, effect: NoSchedule}]
+      instanceType: m8g.4xlarge
       resources:
         graviton:
-          requests: {cpu: 15, memory: 48Gi}
+          requests: {cpu: 14, memory: 48Gi}
           limits: {memory: 58Gi}

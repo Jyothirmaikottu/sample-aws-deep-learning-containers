@@ -12,7 +12,7 @@ The sample compares two engines on two devices, with Graviton as the common poin
 - **llama.cpp** serving GGUF quants (Q4_K_M, Q8_0, BF16) on Graviton and on GPU.
 - **vLLM** serving the native bf16 checkpoint on Graviton and on GPU.
 
-It ships the cluster definition, one values file per cell, the inference-perf
+It ships a Graviton Karpenter NodePool, one values file per cell, the inference-perf
 configs, and the helper scripts. Reference numbers from one run are in
 [RESULTS.md](RESULTS.md); run the sample to produce your own.
 
@@ -24,19 +24,18 @@ configs, and the helper scripts. Reference numbers from one run are in
 | vLLM (`Qwen/Qwen3-8B`) | bf16 | bf16 |
 
 The workload is fixed-length: 512 input tokens, 128 output tokens, `ignore_eos: true`,
-streaming completions. The inference-perf client runs on a separate untainted `system`
-node (`m7i.xlarge`) so it never shares CPU with the server, and only one engine runs on
-each bench node at a time.
+streaming completions. The cluster is the
+[AI on EKS inference-ready cluster](https://github.com/awslabs/ai-on-eks/tree/main/infra/solutions/inference-ready-cluster).
+Model servers run on tainted Karpenter nodes, so the inference-perf client lands on a
+separate general-purpose node and never shares CPU with the server. Only one engine runs
+on each model server node at a time.
 
 **llama.cpp request slots.** The llama.cpp values files set `--parallel 8` with
 `--ctx-size 8192`, so `llama-server` runs 8 slots of 1024 tokens each, enough for one
 512 + 128 token request per slot. Without `--parallel`, `llama-server` defaults to 4 slots.
 Above concurrency 8, llama.cpp stages measure queueing in `llama-server`, not larger
-batches. To change the slot count, keep `ctx-size / parallel` above 640:
-
-- Graviton values files: `parallel` and `ctxSize` under `modelParameters`.
-- GPU values files: `--parallel` and `--ctx-size` in `llamaCpp.command`, before the
-  trailing `#`.
+batches. To change the slot count, set `parallel` and `ctxSize` under `modelParameters`, and keep
+`ctxSize / parallel` above 640.
 
 ## Images
 
@@ -60,10 +59,10 @@ T4G GPU in `g5g`.
 
 ## Prerequisites
 
-- An AWS account with permission to create EKS clusters and EC2 instances
-  (`m8g.4xlarge`, `g6e.xlarge`, `m7i.xlarge`) in your chosen Region.
-- Local tools: AWS CLI v2, `eksctl`, `kubectl`, Helm, `git`, `jq`, `envsubst` (from
-  `gettext`), and `python3` for `bench/parse.py`.
+- An AWS account with permission to create EKS clusters and EC2 instances, and quota for
+  `m8g.4xlarge` and `g6e.xlarge` in your chosen Region.
+- Local tools: AWS CLI v2, Terraform, `kubectl`, Helm, `git`, `jq`, and `python3` for
+  `bench/parse.py`.
 - Hugging Face access to `Qwen/Qwen3-8B` and `unsloth/Qwen3-8B-GGUF`. Both are ungated, so
   no token is needed. For a gated model, create the `hf-token` secret (key `token`) in the
   `benchmarking` namespace.
@@ -74,7 +73,7 @@ T4G GPU in `g5g`.
 graviton-vs-gpu-eks-inference-charts/
 ├── README.md
 ├── RESULTS.md                        # reference numbers from one run
-├── cluster.yaml                      # eksctl cluster (render with envsubst)
+├── nodepool-graviton.yaml            # Karpenter NodePool for the Graviton model servers
 ├── values/                           # one inference-charts values file per cell
 │   ├── llamacpp-graviton-{q4-k-m,q8-0,bf16}.yaml
 │   ├── llamacpp-gpu-{q4-k-m,q8-0,bf16}.yaml
@@ -95,42 +94,33 @@ Run all commands from this directory (`inference/graviton-vs-gpu-eks-inference-c
 
 ## Step 1: Create the Cluster
 
-Pick a Region and one Availability Zone that offers all three instance types:
+Deploy the AI on EKS inference-ready cluster. Set `region` in
+`terraform/blueprint.tfvars` first if you don't use `us-west-2`. The install takes about
+15 minutes and prints the `aws eks update-kubeconfig` command for the cluster:
 
 ```bash
-export AWS_REGION=us-west-2          # your Region
-export CLUSTER_NAME=llm-bench        # any name
-export EKS_VERSION=1.35              # a version supported by EKS and your eksctl
-
-aws ec2 describe-instance-type-offerings --region "$AWS_REGION" \
-  --location-type availability-zone \
-  --filters Name=instance-type,Values=m8g.4xlarge,g6e.xlarge,m7i.xlarge \
-  --query 'InstanceTypeOfferings[].[Location,InstanceType]' --output text | sort
-
-export AWS_AZ=<zone offering all three>     # all nodegroups go here
-export AWS_AZ_2=<any other zone>            # only used for control plane subnets
+git clone https://github.com/awslabs/ai-on-eks.git
+cd ai-on-eks/infra/solutions/inference-ready-cluster
+./install.sh
+cd -
 ```
 
-Create the cluster:
+The stack's Karpenter NodePools provision nodes on demand. Add a Graviton NodePool,
+because the stock `general-purpose` pool is amd64-only:
 
 ```bash
-envsubst < cluster.yaml | eksctl create cluster -f -
+kubectl apply -f nodepool-graviton.yaml
+kubectl get nodepools
 ```
 
-`cluster.yaml` creates three managed nodegroups in `$AWS_AZ`:
+| NodePool | Source | Instance (pinned by the values files) | Taint | Runs |
+|---|---|---|---|---|
+| `graviton` | this sample | `m8g.4xlarge` (Graviton4, 16 vCPU, 64 GiB) | `graviton:NoSchedule` | Graviton model servers |
+| `gpu` | AI on EKS | `g6e.xlarge` (4 vCPU, 32 GiB, 1x NVIDIA L40S) | `nvidia.com/gpu:NoSchedule` | GPU model servers |
+| `general-purpose` | AI on EKS | Karpenter picks | none | inference-perf job, curl pod |
 
-| Nodegroup | Instance | Taint | Runs |
-|---|---|---|---|
-| `graviton` | `m8g.4xlarge` | `bench=graviton:NoSchedule` | Graviton model servers |
-| `gpu` | `g6e.xlarge` | `bench=gpu:NoSchedule` | GPU model servers |
-| `system` | `m7i.xlarge` | none | add-ons, inference-perf job, curl pod |
-
-The taints keep the benchmark client off the bench nodes. eksctl installs the NVIDIA
-device plugin for the GPU nodegroup; confirm the GPU is schedulable:
-
-```bash
-kubectl get nodes -l bench=gpu -o jsonpath='{.items[0].status.allocatable.nvidia\.com/gpu}{"\n"}'
-```
+The values files set `instanceType`, so Karpenter launches exactly `m8g.4xlarge` or
+`g6e.xlarge` for each release and removes the node after the release is uninstalled.
 
 ## Step 2: Prepare the Cluster
 
@@ -148,8 +138,8 @@ Create the namespace:
 ```bash
 kubectl create namespace benchmarking
 
-# Client pod for health checks and single-stream decode measurements. The bench nodes
-# are tainted, so it lands on the system node.
+# Client pod for health checks and single-stream decode measurements. The model server
+# nodes are tainted, so it lands on a general-purpose node.
 kubectl -n benchmarking run curlpod --image=public.ecr.aws/amazonlinux/amazonlinux:2023 \
   --restart=Never --command -- sleep infinity
 kubectl -n benchmarking wait --for=condition=Ready pod/curlpod --timeout=5m
@@ -173,7 +163,7 @@ name:
 
 ### vLLM cells
 
-The vLLM values files set the bench-node toleration and a startup probe. The GPU image is
+The vLLM values files set the node toleration, the instance type, and a startup probe. The GPU image is
 about 10 GB, and on a fresh node the pull can outlast the Deployment's 10 minute progress
 deadline, so `rollout status` may fail while the pod is still starting. Poll `/health`
 before benchmarking:
@@ -186,9 +176,11 @@ kubectl -n benchmarking rollout status "deploy/$SVC" --timeout=30m
 until kubectl -n benchmarking exec curlpod -- curl -sf "http://$SVC:8000/health"; do sleep 15; done; echo
 ```
 
+On a fresh node, add a few minutes for Karpenter to launch the instance.
+
 ### llama.cpp cells
 
-The llama.cpp values files set the bench-node toleration. The chart's llama.cpp startup
+The llama.cpp values files set the node toleration and the instance type. The chart's llama.cpp startup
 and readiness probes check `/health`, so `rollout status` returns once the GGUF download
 finishes and the server is ready:
 
@@ -221,9 +213,9 @@ succeeded. For the vLLM GPU cell, also run the rate sweep under a distinct relea
 bench/run-bench.sh "b-$SVC-rate" bench/gpu-rate.yaml "$SVC" "$MODEL"
 ```
 
-The benchmark pod has no toleration for the bench taints, so it lands on the `system`
-node. It also sets a preferred same-zone pod affinity to the server; set `AFFINITY=false`
-to turn that off.
+The benchmark pod has no toleration for the model server taints, so it lands on a
+general-purpose node. It sets a preferred same-zone pod affinity to the server, so client
+and server share an Availability Zone; set `AFFINITY=false` to turn that off.
 
 ### Config choice
 
@@ -263,7 +255,7 @@ bench/parse.py "results/b-$SVC/job.log"
 Columns are p50 TTFT, p50 inter-token latency, per-user tokens/s (`1 / ITL`), aggregate
 output tokens/s, and p50 request latency, one row per stage.
 
-With the cell still deployed, take two more measurements from the system node:
+With the cell still deployed, take two more measurements from the curl pod:
 
 ```bash
 # Isolated single-stream decode: times a 1-token and a 129-token completion and reports
@@ -282,21 +274,18 @@ per 1M output tokens using your Region's on-demand price.
 ```bash
 helm -n benchmarking list -q | xargs -r -n1 helm -n benchmarking uninstall
 kubectl delete namespace benchmarking
-eksctl delete cluster --name "$CLUSTER_NAME" --region "$AWS_REGION"
+kubectl delete -f nodepool-graviton.yaml
+cd ai-on-eks/infra/solutions/inference-ready-cluster && ./cleanup.sh
 ```
 
-Between sessions you can keep the cluster and scale the bench nodegroups to zero instead:
-
-```bash
-eksctl scale nodegroup --cluster "$CLUSTER_NAME" --region "$AWS_REGION" --name gpu --nodes 0
-eksctl scale nodegroup --cluster "$CLUSTER_NAME" --region "$AWS_REGION" --name graviton --nodes 0
-```
+Between sessions you can keep the cluster: with no releases installed, Karpenter removes
+the Graviton and GPU nodes.
 
 ## References
 
 - ai-on-eks-charts: https://github.com/awslabs/ai-on-eks-charts
 - inference-perf: https://github.com/kubernetes-sigs/inference-perf
-- eksctl: https://eksctl.io/
+- AI on EKS: https://github.com/awslabs/ai-on-eks
 - vLLM: https://docs.vllm.ai/
 - llama.cpp: https://github.com/ggml-org/llama.cpp
 - Qwen3-8B: https://huggingface.co/Qwen/Qwen3-8B

@@ -14,5 +14,5 @@ inference:
       repository: public.ecr.aws/deep-learning-containers/llama-cpp
       tag: server-cuda-v1.0.6
     deployment:
-      tolerations: [{key: bench, operator: Equal, value: gpu, effect: NoSchedule}]
+      tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
       instanceType: g6e.xlarge

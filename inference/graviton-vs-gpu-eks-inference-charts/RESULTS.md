@@ -17,7 +17,8 @@ Images: `llama-cpp-arm64:server-cpu-v1.0.6` (llama.cpp build b10964),
 Workload: `Qwen/Qwen3-8B` (vLLM) and `unsloth/Qwen3-8B-GGUF` (llama.cpp), fixed 512 input /
 128 output tokens, streaming, `ignore_eos: true`. Graviton is `m8g.4xlarge`, GPU is
 `g6e.xlarge` (1x L40S). The client ran on a separate `m7i.xlarge`, and all nodes were in one
-Availability Zone.
+Availability Zone. This run used eksctl managed node groups on AL2023; the sample now deploys
+the same instance types through the AI on EKS inference-ready cluster and Karpenter.
 
 Metrics:
 
@@ -27,28 +28,25 @@ Metrics:
 - **Output TPS:** total output tokens over run time, prefill included.
 - **TTFT and ITL:** p50 from inference-perf. Per-user t/s is 1/ITL.
 
-## Conclusion
+## Conclusion: choosing Graviton or GPU
 
-Graviton4 serves Qwen3-8B on standard EKS nodes with no GPU, using the same Helm charts and
-the same OpenAI-compatible API as the GPU setup. Moving a workload between Graviton and GPU
-is a values-file change.
+Both node types serve Qwen3-8B with the same Helm charts and the same OpenAI-compatible API,
+and moving a release between them is a values-file change. Pick the node by workload:
 
-- **Quantized llama.cpp is the way to run on Graviton.** Q4_K_M decodes at 31.3 t/s and Q8_0
-  at 26.9 t/s for one user, which is faster than reading speed and works well for assistants,
-  agents, tool calls, and internal apps.
-- **Graviton is the lower-cost node for steady, moderate traffic.** `m8g.4xlarge` costs
-  $0.718/hr (about $524/month) vs $1.861/hr (about $1,359/month) for `g6e.xlarge`, 2.6x
-  less per hour. A Graviton node handles up to about 20 output TPS (llama.cpp Q8_0), about 9
-  requests per minute at 128 output tokens. Any workload within that range costs less on
-  Graviton, because an always-on node is billed by the hour whether or not it is busy.
-- **No GPU capacity or quota needed.** Graviton instances are general purpose and widely
-  available, so the model can run in Regions or accounts where GPU capacity is limited.
-- **Scale out for more traffic.** Throughput per Graviton node levels off at about 4
-  requests in flight, so add nodes behind the same Service to serve more traffic. For high
-  concurrency on a single node, vLLM on GPU batches more requests at once (1,281 TPS on one
-  L40S).
-- **Best fit: short to medium prompts.** A 512-token prompt takes 4.6 to 6.4 s before the
-  first token on Graviton, so long-context RAG prompts are better served on GPU.
+| Workload | Better fit | Why (from this run) |
+|---|---|---|
+| A few requests per minute, short to medium prompts | Graviton, llama.cpp Q8_0 or Q4_K_M | 27 to 31 t/s per user, TTFT 4.8 to 6.4 s at 512 tokens, `m8g.4xlarge` at $0.718/hr vs $1.861/hr for `g6e.xlarge` |
+| No GPU quota or capacity in the Region or account | Graviton | General-purpose instances, no accelerator quota |
+| First token in under a second, or long prompts (RAG) | GPU | TTFT 0.05 to 0.11 s; prefill is compute-bound, so the gap grows with prompt length |
+| Many requests in flight on one node | GPU, vLLM | 1,281 output TPS at 64 in flight, $0.40 per 1M output tokens when kept busy |
+| BF16 weights at speed | GPU | llama.cpp BF16 on Graviton decodes at 2.4 t/s |
+
+- **Start small, switch when traffic grows.** One Graviton node handles about 20 output TPS
+  (about 9 requests per minute at 128 output tokens). Two Graviton nodes still cost less per
+  hour than one `g6e.xlarge`. Past that, or when latency targets tighten, move the release
+  to the GPU values file.
+- **Quantize on Graviton.** Q8_0 holds up better under load than Q4_K_M (20.1 vs 13.9 output
+  TPS at 8 in flight) because it processes prompts faster.
 
 ## Summary
 

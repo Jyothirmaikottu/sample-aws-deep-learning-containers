@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: curl-decode.sh <service> <model> [n=3]. Isolated single-stream requests from the curl pod on the system node.
+# Usage: curl-decode.sh <service> <model> [n=3]. Isolated single-stream requests from the curl pod.
 # decode_tps: llama.cpp .timings.predicted_per_second. wall_decode_tps: 128/(t(129 tok) - t(1 tok)),
 # engine-agnostic (used for vLLM, which returns no timings).
 set -euo pipefail
