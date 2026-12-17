@@ -14,7 +14,7 @@ inference:
       tag: server-cpu-v1.1.0
     deployment:
       startupProbe: {failureThreshold: 120, periodSeconds: 10, httpGet: {path: /health, port: 8000}}
-      tolerations: [{key: graviton, operator: Exists, effect: NoSchedule}]
+      tolerations: [{key: accelerator, operator: Equal, value: graviton, effect: NoSchedule}]
       instanceType: m8g.4xlarge
       resources:
         graviton:

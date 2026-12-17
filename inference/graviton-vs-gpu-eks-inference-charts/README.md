@@ -73,7 +73,6 @@ T4G GPU in `g5g`.
 graviton-vs-gpu-eks-inference-charts/
 ├── README.md
 ├── RESULTS.md                        # reference numbers from one run
-├── nodepool-graviton.yaml            # Karpenter NodePool for the Graviton model servers
 ├── values/                           # one inference-charts values file per cell
 │   ├── llamacpp-graviton-{q4-k-m,q8-0,bf16}.yaml
 │   ├── llamacpp-gpu-{q4-k-m,q8-0,bf16}.yaml
@@ -105,17 +104,16 @@ cd ai-on-eks/infra/solutions/inference-ready-cluster
 cd -
 ```
 
-The stack's Karpenter NodePools provision nodes on demand. Add a Graviton NodePool,
-because the stock `general-purpose` pool is amd64-only:
+The stack's Karpenter NodePools provision nodes on demand. Confirm the `graviton` and
+`gpu` pools exist:
 
 ```bash
-kubectl apply -f nodepool-graviton.yaml
 kubectl get nodepools
 ```
 
 | NodePool | Source | Instance (pinned by the values files) | Taint | Runs |
 |---|---|---|---|---|
-| `graviton` | this sample | `m8g.4xlarge` (Graviton4, 16 vCPU, 64 GiB) | `graviton:NoSchedule` | Graviton model servers |
+| `graviton` | AI on EKS | `m8g.4xlarge` (Graviton4, 16 vCPU, 64 GiB) | `accelerator=graviton:NoSchedule` | Graviton model servers |
 | `gpu` | AI on EKS | `g6e.xlarge` (4 vCPU, 32 GiB, 1x NVIDIA L40S) | `nvidia.com/gpu:NoSchedule` | GPU model servers |
 | `general-purpose` | AI on EKS | Karpenter picks | none | inference-perf job, curl pod |
 
@@ -274,7 +272,6 @@ per 1M output tokens using your Region's on-demand price.
 ```bash
 helm -n benchmarking list -q | xargs -r -n1 helm -n benchmarking uninstall
 kubectl delete namespace benchmarking
-kubectl delete -f nodepool-graviton.yaml
 cd ai-on-eks/infra/solutions/inference-ready-cluster && ./cleanup.sh
 ```
 
